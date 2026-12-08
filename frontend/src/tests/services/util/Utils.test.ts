@@ -240,6 +240,14 @@ describe("Utils", () => {
             ];
             expect(Utils.getProjectNumbers(features, field)).toEqual(["29937"]);
         });
+        it("skips whitespace-only project numbers", () => {
+            const features = [
+                { properties: { donor_project_no: 29937 } },
+                { properties: { donor_project_no: "   " } },
+                { properties: { donor_project_no: "\t\n" } },
+            ];
+            expect(Utils.getProjectNumbers(features, field)).toEqual(["29937"]);
+        });
         it("returns an empty array when no project numbers are available", () => {
             expect(Utils.getProjectNumbers([{ properties: {} }], field)).toEqual([]);
             expect(Utils.getProjectNumbers([], field)).toEqual([]);

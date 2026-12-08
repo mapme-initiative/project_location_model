@@ -73,10 +73,14 @@ export default class Utils {
         const numbers = new Set<string>();
         for (const feature of features) {
             const value = feature?.properties?.[fieldName];
-            if (value === undefined || value === null || value === '') {
+            if (value === undefined || value === null) {
                 continue;
             }
-            numbers.add(String(value));
+            const normalized = String(value).trim();
+            if (normalized === '') {
+                continue;
+            }
+            numbers.add(normalized);
         }
         return [...numbers];
     }
