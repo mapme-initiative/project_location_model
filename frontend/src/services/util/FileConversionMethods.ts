@@ -15,11 +15,13 @@ export const transformCsvToLocation = (data: string | ArrayBuffer | null | undef
     if (data == null) return [];
     const parsedData:Array<any> = Papa.parse(data as string, { header: true, dynamicTyping: true }).data;
 
-    return parsedData.map(row => {
+    return parsedData.map((row, index) => {
         const { latitude, longitude, ...rest } = row;
 
         return {
             type: "Feature",
+            // CSV line number including the header line (header = 1, first data row = 2).
+            __sourceRow: index + 2,
             geometry: {
                 type: "Point",
                 coordinates: [safeParseFloat(longitude), safeParseFloat(latitude)]

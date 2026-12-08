@@ -1,6 +1,7 @@
 import { ErrorObject, ValidateFunction } from "ajv";
 import Ajv from "ajv";
 import addFormats from "ajv-formats";
+import * as ExcelJS from "exceljs";
 import Utils from "../../../services/util/Utils.ts";
 
 const fs   = require("fs");
@@ -9,6 +10,24 @@ const assetsDir = path.resolve(__dirname, "../../assets");
 function loadFile(filename: string): ArrayBuffer {
     const buf: Buffer = fs.readFileSync(path.join(assetsDir, filename));
     return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer;
+}
+
+/** Minimal EN fill-me workbook: headers on row 3, data on row 5, blanks, then a later populated row. */
+async function buildWorkbookWithGapAfterBlankRows(): Promise<ArrayBuffer> {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet("fill-me");
+    ws.getCell(3, 1).value = "scheme_version";
+    ws.getCell(3, 2).value = "donor_project_no";
+    ws.getCell(3, 3).value = "location_name";
+    ws.getCell(5, 1).value = "4.0";
+    ws.getCell(5, 2).value = 111;
+    ws.getCell(5, 3).value = "First site";
+    // Leave rows 6–9 empty so actualRowCount would under-count the last row index.
+    ws.getCell(10, 1).value = "4.0";
+    ws.getCell(10, 2).value = 222;
+    ws.getCell(10, 3).value = "After blanks";
+    const buffer = await wb.xlsx.writeBuffer();
+    return buffer as ArrayBuffer;
 }
 
 // ============================================================================
@@ -173,9 +192,20 @@ describe("Utils", () => {
                 { donor_project_no: 123456789, location_name: "Example" },
                 { donor_project_no: 29937, location_name: "Real" },
             ];
-            const { items, removedCount } = Utils.stripExampleRows(rows);
+            const { items, removedCount, keptIndexes } = Utils.stripExampleRows(rows);
             expect(removedCount).toBe(1);
             expect(items).toEqual([{ donor_project_no: 29937, location_name: "Real" }]);
+            expect(keptIndexes).toEqual([1]);
+        });
+        it("keeps original indexes after removing an example in the middle", () => {
+            const rows = [
+                { donor_project_no: 111 },
+                { donor_project_no: 123456789 },
+                { donor_project_no: 222 },
+            ];
+            const { items, keptIndexes } = Utils.stripExampleRows(rows);
+            expect(items.map((r) => r.donor_project_no)).toEqual([111, 222]);
+            expect(keptIndexes).toEqual([0, 2]);
         });
         it("removes flat rows with donor_project_no as string '123456789'", () => {
             const rows = [
@@ -312,6 +342,13 @@ describe("Utils", () => {
         });
         it("returns null if validator returns false", () => {
             expect(Utils.toValidatedFeature({}, (() => false) as unknown as ValidateFunction<unknown>)).toBeNull();
+        });
+        it("throws Feature N instead of Row -1 when validation fails with AJV errors", () => {
+            const validate = Object.assign(() => false, {
+                errors: [{ keyword: "required", instancePath: "", schemaPath: "", params: { missingProperty: "location_name" }, message: "required" }],
+            }) as unknown as ValidateFunction<unknown>;
+            expect(() => Utils.toValidatedFeature({}, validate, 3, "Feature")).toThrow(/^Feature 3:/);
+            expect(() => Utils.toValidatedFeature({}, validate, 3, "Feature")).not.toThrow(/Row -1/);
         });
     });
 
@@ -476,6 +513,20 @@ describe("Utils", () => {
             const errors = [{ keyword: "type", instancePath: "/x", schemaPath: "", params: { type: "string" }, message: "must be string" }] as ErrorObject[];
             expect(Utils.formatAjvErrorsWithRow(errors, 99)[0]).toMatch(/^Row 99/);
         });
+        it("uses Feature N for GeoJSON error labels", () => {
+            const errors = [
+                { keyword: "required", instancePath: "", schemaPath: "", params: { missingProperty: "location_name" }, message: "required" },
+            ] as ErrorObject[];
+            expect(Utils.formatAjvErrorsWithRow(errors, 4, "Feature")[0]).toMatch(/^Feature 4:/);
+        });
+        it("reports the physical Excel worksheet row number 13", () => {
+            const errors = [
+                { keyword: "type", instancePath: "/scheme_version", schemaPath: "", params: { type: "string" }, message: "must be string" },
+            ] as ErrorObject[];
+            expect(Utils.formatAjvErrorsWithRow(errors, 13, "Row")[0]).toBe(
+                'Row 13: "scheme_version" must be of type string.'
+            );
+        });
     });
 
     // -----------------------------------------------------------------------
@@ -578,6 +629,32 @@ describe("Utils", () => {
             const result = await Utils.excelJSToJSON(data, "en");
             expect(Array.isArray(result)).toBe(true);
             expect(result.length).toBeGreaterThan(0);
+        });
+        it("attaches the physical worksheet row number for the template example row", async () => {
+            const data = loadFile("Project_Location_Data_Template_EN_V04.xlsx");
+            const result = await Utils.excelJSToJSON(data, "en") as Array<Record<string, unknown>>;
+            const example = result.find((row) => Utils.isExampleProjectNo(row.donor_project_no));
+            expect(example).toBeDefined();
+            expect(example?.[Utils.SOURCE_ROW_KEY]).toBe(5);
+            const feature = Utils.toGeoFeature(example);
+            expect(feature[Utils.SOURCE_ROW_KEY]).toBe(5);
+            expect(feature.properties).not.toHaveProperty(Utils.SOURCE_ROW_KEY);
+            expect(Utils.orderFeature(feature)).not.toHaveProperty(Utils.SOURCE_ROW_KEY);
+        });
+        it("reads a populated Excel row that comes after blank rows", async () => {
+            const data = await buildWorkbookWithGapAfterBlankRows();
+            const result = await Utils.excelJSToJSON(data, "en") as Array<Record<string, unknown>>;
+            expect(result).toHaveLength(2);
+            expect(result[0]).toMatchObject({
+                donor_project_no: 111,
+                location_name: "First site",
+                [Utils.SOURCE_ROW_KEY]: 5,
+            });
+            expect(result[1]).toMatchObject({
+                donor_project_no: 222,
+                location_name: "After blanks",
+                [Utils.SOURCE_ROW_KEY]: 10,
+            });
         });
         it("returns an array for the French template", async () => {
             const data = loadFile("Project_Location_Data_Template_FR_V04.xlsx");

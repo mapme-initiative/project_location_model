@@ -108,3 +108,9 @@
   }
 }
 
+// Same pin shape for all geometry types; color is set in the SVG itself.
+.plm-map-pin {
+  background: transparent;
+  border: none;
+}
+

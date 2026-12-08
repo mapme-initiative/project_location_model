@@ -148,7 +148,7 @@ export default function FileValidator(): React.ReactElement {
 				switch (geoJsonData.type) {
 					case "Feature": {
 						const stampedFeature = applyValidationTimestamp([geoJsonData])[0];
-						const { items: stripped, removedCount } = Utils.stripExampleRows([stampedFeature]);
+						const { items: stripped, removedCount, keptIndexes } = Utils.stripExampleRows([stampedFeature]);
 						if (stripped.length === 0) {
 							const wrap = { type: "FeatureCollection", features: [] };
 							setGeoJsonDataWrap(wrap);
@@ -157,7 +157,9 @@ export default function FileValidator(): React.ReactElement {
 							setIsDataValid(false);
 							break;
 						}
-						const { features: [feature], warnings: geometryWarnings } = Utils.applyGeometryPriority(stripped);
+						// Single Feature uploads are always Feature 1 in the source file.
+						const featureNumbers = keptIndexes.map((index) => index + 1);
+						const { features: [feature], warnings: geometryWarnings } = Utils.applyGeometryPriority(stripped, featureNumbers);
 						const isValid = validateProject ? validateProject(feature) : false;
 						const orderedFeature = Utils.orderFeature(feature);
 						const wrap = { type: "FeatureCollection", features: [orderedFeature] };
@@ -167,7 +169,11 @@ export default function FileValidator(): React.ReactElement {
 							setValidationWarnings([...geometryWarnings, ...buildValidationWarnings(wrap, removedCount)]);
 							setIsDataValid(true);
 						} else {
-							const formattedErrors = Utils.formatAjvErrorsWithRow(validateProject.errors || [], 1);
+							const formattedErrors = Utils.formatAjvErrorsWithRow(
+								validateProject.errors || [],
+								featureNumbers[0] ?? 1,
+								'Feature'
+							);
 							setValidationResult(formattedErrors.join("\n"));
 							setValidationWarnings([...geometryWarnings, ...buildValidationWarnings(wrap, removedCount)]);
 							setIsDataValid(false);
@@ -176,7 +182,7 @@ export default function FileValidator(): React.ReactElement {
 					}
 					case "FeatureCollection": {
 						const stampedFeatures = applyValidationTimestamp(geoJsonData.features);
-						const { items: withoutExamples, removedCount } = Utils.stripExampleRows(stampedFeatures);
+						const { items: withoutExamples, removedCount, keptIndexes } = Utils.stripExampleRows(stampedFeatures);
 						if (withoutExamples.length === 0) {
 							const wrap = { type: "FeatureCollection", features: [] };
 							setGeoJsonDataWrap(wrap);
@@ -185,9 +191,15 @@ export default function FileValidator(): React.ReactElement {
 							setIsDataValid(false);
 							break;
 						}
-						const { features: geometryResolved, warnings: geometryWarnings } = Utils.applyGeometryPriority(withoutExamples);
+						const featureNumbers = keptIndexes.map((index) => index + 1);
+						const { features: geometryResolved, warnings: geometryWarnings } = Utils.applyGeometryPriority(
+							withoutExamples,
+							featureNumbers
+						);
 						const transformedFeatures = geometryResolved
-							.map((feature: any) => Utils.toValidatedFeature(feature, validateProject))
+							.map((feature: any, index: number) =>
+								Utils.toValidatedFeature(feature, validateProject, featureNumbers[index] ?? index + 1, 'Feature')
+							)
 							.filter(Utils.notNull) // Remove invalid features
 							.map((feature: any) => Utils.orderFeature(feature));
 						if (transformedFeatures.length === withoutExamples.length) {
@@ -256,7 +268,11 @@ export default function FileValidator(): React.ReactElement {
 					const allErrors = jsonData.map((row, index) => {
 						coreValidate(row);
 						if(coreValidate.errors != null)
-							return Utils.formatAjvErrorsWithRow(coreValidate.errors, index + 1);
+							return Utils.formatAjvErrorsWithRow(
+								coreValidate.errors,
+								Utils.getSourceRow(row) ?? index + 1,
+								'Row'
+							);
 						else
 							return
 					})
@@ -335,7 +351,11 @@ export default function FileValidator(): React.ReactElement {
 				.flatMap((row, index) => {
 					validateProject(row);
 					if (validateProject.errors != null)
-						return Utils.formatAjvErrorsWithRow(validateProject.errors, index + 1);
+						return Utils.formatAjvErrorsWithRow(
+							validateProject.errors,
+							Utils.getSourceRow(row) ?? index + 1,
+							'Row'
+						);
 					else
 						return
 					//TODO: Format the errors for this row

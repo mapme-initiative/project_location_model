@@ -105,6 +105,14 @@ describe('transformCsvToLocation', () => {
         expect(result[1].properties).toMatchObject({ name: 'Beta' });
     });
 
+    it('speichert die physische CSV-Zeilennummer inklusive Header', () => {
+        const csv = 'latitude,longitude,name\n10.0,20.0,Alpha\n30.0,40.0,Beta';
+        const result = transformCsvToLocation(csv);
+        expect(result[0].__sourceRow).toBe(2);
+        expect(result[1].__sourceRow).toBe(3);
+        expect(result[0].properties).not.toHaveProperty('__sourceRow');
+    });
+
     // --- Ungültige Koordinaten ---
     it('gibt NaN-Koordinaten zurück, wenn lat/lon keine Zahlen sind', () => {
         const csv = 'latitude,longitude\nx,y';
