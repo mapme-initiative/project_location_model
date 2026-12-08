@@ -211,6 +211,45 @@ describe("Utils", () => {
         });
     });
 
+    // -----------------------------------------------------------------------
+    describe("getProjectNumbers", () => {
+        const field = "donor_project_no";
+
+        it("collects unique project numbers from Feature properties", () => {
+            const features = [
+                { properties: { donor_project_no: 29937 } },
+                { properties: { donor_project_no: 202612001 } },
+                { properties: { donor_project_no: 29937 } },
+            ];
+            expect(Utils.getProjectNumbers(features, field)).toEqual(["29937", "202612001"]);
+        });
+        it("treats number and string forms of the same value as one number", () => {
+            const features = [
+                { properties: { donor_project_no: 29937 } },
+                { properties: { donor_project_no: "29937" } },
+            ];
+            expect(Utils.getProjectNumbers(features, field)).toEqual(["29937"]);
+        });
+        it("skips missing, null and empty project numbers", () => {
+            const features = [
+                { properties: { donor_project_no: 29937 } },
+                { properties: { donor_project_no: null } },
+                { properties: { donor_project_no: "" } },
+                { properties: {} },
+                { properties: null },
+            ];
+            expect(Utils.getProjectNumbers(features, field)).toEqual(["29937"]);
+        });
+        it("returns an empty array when no project numbers are available", () => {
+            expect(Utils.getProjectNumbers([{ properties: {} }], field)).toEqual([]);
+            expect(Utils.getProjectNumbers([], field)).toEqual([]);
+        });
+        it("reads the configured field name rather than a hardcoded property", () => {
+            const features = [{ properties: { custom_id: "ABC-1", donor_project_no: 999 } }];
+            expect(Utils.getProjectNumbers(features, "custom_id")).toEqual(["ABC-1"]);
+        });
+    });
+
 
     // -----------------------------------------------------------------------
     describe("geometry priority (geometry + latitude/longitude in GeoJSON)", () => {
