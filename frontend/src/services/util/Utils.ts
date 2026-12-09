@@ -31,6 +31,9 @@ export default class Utils {
     private static readonly PROPERTY_ORDER_PREFIX = ['fid', 'scheme_version', 'date_of_data_collection'] as const;
     private static readonly PROPERTY_ORDER_SUFFIX = ['latitude', 'longitude'] as const;
 
+    /** Internal marker for the original Excel sheet / CSV line number (not exported). */
+    static readonly SOURCE_ROW_KEY = '__sourceRow';
+
     /** Placeholder BMZ project number used in the Excel template example row. */
     static readonly EXAMPLE_PROJECT_NO = 123456789;
 
@@ -41,12 +44,18 @@ export default class Utils {
     /**
      * Removes template example rows (donor_project_no = 123456789).
      * Supports flat Excel rows and GeoJSON Features (properties.donor_project_no).
+     * `keptIndexes` are 0-based positions in the input array (before removal).
      */
-    static stripExampleRows<T extends Record<string, unknown>>(items: T[]): { items: T[]; removedCount: number } {
+    static stripExampleRows<T extends Record<string, unknown>>(items: T[]): {
+        items: T[];
+        removedCount: number;
+        keptIndexes: number[];
+    } {
         const remaining: T[] = [];
+        const keptIndexes: number[] = [];
         let removedCount = 0;
 
-        for (const item of items) {
+        items.forEach((item, index) => {
             const projectNo =
                 item && typeof item === 'object' && 'properties' in item && item.properties
                     ? (item.properties as Record<string, unknown>).donor_project_no
@@ -56,10 +65,11 @@ export default class Utils {
                 removedCount++;
             } else {
                 remaining.push(item);
+                keptIndexes.push(index);
             }
-        }
+        });
 
-        return { items: remaining, removedCount };
+        return { items: remaining, removedCount, keptIndexes };
     }
 
     /**
@@ -114,14 +124,20 @@ export default class Utils {
         };
     }
 
-    /** Applies resolveGeometryPriority to all features and returns a user-facing warning (if any). */
+    /**
+     * Applies resolveGeometryPriority to all features and returns a user-facing warning (if any).
+     * `featureNumbers` are 1-based labels for the warning (original Feature indexes when provided).
+     */
     static applyGeometryPriority<T extends { geometry?: unknown; properties?: Record<string, unknown> | null }>(
-        features: T[]
+        features: T[],
+        featureNumbers?: number[]
     ): { features: T[]; warnings: string[] } {
         const conflictRows: number[] = [];
         const resolved = features.map((feature, index) => {
             const result = Utils.resolveGeometryPriority(feature);
-            if (result.hasConflict) conflictRows.push(index + 1);
+            if (result.hasConflict) {
+                conflictRows.push(featureNumbers?.[index] ?? index + 1);
+            }
             return result.feature;
         });
         if (conflictRows.length === 0) {
@@ -244,10 +260,15 @@ export default class Utils {
     }
 
     static orderFeature<T extends { properties?: Record<string, unknown> }>(feature: T): T {
-        if (!feature.properties) {
-            return feature;
+        let withoutMeta = feature;
+        if (feature && typeof feature === 'object' && Utils.SOURCE_ROW_KEY in feature) {
+            withoutMeta = { ...feature };
+            delete (withoutMeta as Record<string, unknown>)[Utils.SOURCE_ROW_KEY];
         }
-        return { ...feature, properties: Utils.buildOrderedProperties(feature.properties) };
+        if (!withoutMeta.properties) {
+            return withoutMeta;
+        }
+        return { ...withoutMeta, properties: Utils.buildOrderedProperties(withoutMeta.properties) };
     }
 
     static orderFeatureCollection<T extends { type?: string; features?: Array<{ properties?: Record<string, unknown> }> }>(
@@ -264,7 +285,17 @@ export default class Utils {
 
     /* eslint-disable @typescript-eslint/no-explicit-any */
     static isExcelObjectWithProperties(obj: any): boolean {
-        return Object.keys(obj).length > 1;
+        const keys = Object.keys(obj).filter((key) => key !== Utils.SOURCE_ROW_KEY);
+        return keys.length > 1;
+    }
+
+    /** Original Excel sheet row or CSV line number attached during parsing (if any). */
+    static getSourceRow(item: unknown): number | undefined {
+        if (!item || typeof item !== 'object') {
+            return undefined;
+        }
+        const value = (item as Record<string, unknown>)[Utils.SOURCE_ROW_KEY];
+        return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
     }
     static getDataBySheetNameByXSLX(workbook: WorkBook, sheetName: string) {
         const data = xlsx.utils
@@ -279,10 +310,16 @@ export default class Utils {
         const {
             latitude,
             longitude,
+            [Utils.SOURCE_ROW_KEY]: sourceRow,
             ...rest
         } = row;
 
-        return {
+        const feature: {
+            type: string;
+            geometry: { type: string; coordinates: number[] };
+            properties: Record<string, unknown>;
+            [key: string]: unknown;
+        } = {
             type: "Feature",
             geometry: {
                 type: "Point",
@@ -294,6 +331,10 @@ export default class Utils {
                 longitude: safeParseFloat(longitude),
             }),
         };
+        if (typeof sourceRow === 'number' && Number.isFinite(sourceRow)) {
+            feature[Utils.SOURCE_ROW_KEY] = sourceRow;
+        }
+        return feature;
     }
 
 
@@ -387,7 +428,7 @@ export default class Utils {
         }
 
         const jsonData: any[] = [];
-        const rowCount = worksheet.actualRowCount;
+        const rowCount = worksheet.rowCount;
 
         for (let rowIndex = 5; rowIndex <= rowCount; rowIndex++) {
             const row = allValues[rowIndex];
@@ -418,6 +459,7 @@ export default class Utils {
             }
 
             if (hasData) {
+                rowData[Utils.SOURCE_ROW_KEY] = rowIndex;
                 jsonData.push(rowData);
             }
         }
@@ -484,14 +526,20 @@ export default class Utils {
         return `Error${path}${message}`;
     }
 
-    public static toValidatedFeature(feature: any, validateProject: ValidateFunction<unknown>): any | null {
+    public static toValidatedFeature(
+        feature: any,
+        validateProject: ValidateFunction<unknown>,
+        itemNumber = 1,
+        itemLabel: 'Row' | 'Feature' = 'Feature'
+    ): any | null {
         const isValid = validateProject(feature);
 
         if(isValid == false && validateProject.errors == null)
             console.error("Validation failed but no errors provided by AJV");
         if(isValid == false && validateProject.errors != null) {
-            console.log(Utils.formatAjvErrorsWithRow(validateProject.errors, -1).join("\n"));
-            throw new Error(Utils.formatAjvErrorsWithRow(validateProject.errors, -1).join("\n"));
+            const formatted = Utils.formatAjvErrorsWithRow(validateProject.errors, itemNumber, itemLabel);
+            console.log(formatted.join("\n"));
+            throw new Error(formatted.join("\n"));
         }
         return isValid ? feature : null;
     }
@@ -528,10 +576,15 @@ export default class Utils {
 
     /**
      * Format a single AJV error into a human-readable message.
+     * `itemLabel` is "Row" for Excel/CSV and "Feature" for GeoJSON.
      */
-    static formatSingleError(error: ErrorObject, rowNumber: number): string {
+    static formatSingleError(
+        error: ErrorObject,
+        itemNumber: number,
+        itemLabel: 'Row' | 'Feature' = 'Row'
+    ): string {
         const fieldName = Utils.extractFieldName(error);
-        const prefix = `Row ${rowNumber}`;
+        const prefix = `${itemLabel} ${itemNumber}`;
 
         switch (error.keyword) {
             case "required": {
@@ -606,10 +659,14 @@ export default class Utils {
     }
 
     /**
-     * Format AJV errors for Excel/CSV with row numbers.
+     * Format AJV errors with Row/Feature numbers.
      * Produces human-readable messages grouped by error type.
      */
-    public static formatAjvErrorsWithRow(errors: ErrorObject[], rowNumber: number): string[] {
+    public static formatAjvErrorsWithRow(
+        errors: ErrorObject[],
+        itemNumber: number,
+        itemLabel: 'Row' | 'Feature' = 'Row'
+    ): string[] {
         if (!errors) {
             return [];
         }
@@ -618,14 +675,14 @@ export default class Utils {
         const resultErrors: string[] = [];
 
         if (hasCoordinateErrors) {
-            resultErrors.push(`Row ${rowNumber}: Invalid or missing coordinates (latitude/longitude). The location will not appear on the map.`);
+            resultErrors.push(`${itemLabel} ${itemNumber}: Invalid or missing coordinates (latitude/longitude). The location will not appear on the map.`);
         }
 
         errors.forEach(error => {
             if (Utils.isCoordinateError(error)) {
                 return;
             }
-            resultErrors.push(Utils.formatSingleError(error, rowNumber));
+            resultErrors.push(Utils.formatSingleError(error, itemNumber, itemLabel));
         });
 
         return resultErrors;
