@@ -145,6 +145,74 @@ export default class Utils {
         return 'Note: Example row(s) with project number 123456789 were removed from the validated output.';
     }
 
+    /** PLM calendar-date fields that ODP may export with a trailing timestamp. */
+    private static readonly ODP_DATE_FIELDS = [
+        'date_of_data_collection',
+        'activity_start_date',
+        'activity_end_date',
+    ] as const;
+
+    /**
+     * ISO-8601 date-time with an explicit timezone (Z or ±HH:MM).
+     * Time-of-day and offset ranges are checked so malformed values are left unchanged.
+     * Offsets are limited to ±00:00–±13:59, plus exactly ±14:00.
+     */
+    private static readonly ODP_TIMESTAMP_PATTERN =
+        /^(\d{4}-\d{2}-\d{2})T([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(\.\d+)?(Z|[+-](?:0\d|1[0-3]):[0-5]\d|[+-]14:00)$/;
+
+    /**
+     * If `value` is an ISO timestamp with an explicit timezone, return its
+     * `YYYY-MM-DD` prefix as written (no timezone conversion). Otherwise return
+     * the value unchanged so schema validation can reject it.
+     */
+    static normalizeOdpDateValue(value: unknown): unknown {
+        if (typeof value !== 'string') {
+            return value;
+        }
+        const match = Utils.ODP_TIMESTAMP_PATTERN.exec(value);
+        return match ? match[1] : value;
+    }
+
+    /**
+     * Strip ODP timestamps from the three PLM date fields on GeoJSON Features
+     * (or flat rows). Ordinary `YYYY-MM-DD` values and non-matching strings are
+     * left untouched.
+     */
+    static normalizeOdpDates<T extends Record<string, unknown>>(rows: T[]): T[] {
+        return rows.map((row) => {
+            if (row && typeof row === 'object' && 'properties' in row && row.properties) {
+                const props = row.properties as Record<string, unknown>;
+                let changed = false;
+                const nextProps: Record<string, unknown> = { ...props };
+                for (const field of Utils.ODP_DATE_FIELDS) {
+                    if (!(field in nextProps)) {
+                        continue;
+                    }
+                    const normalized = Utils.normalizeOdpDateValue(nextProps[field]);
+                    if (normalized !== nextProps[field]) {
+                        nextProps[field] = normalized;
+                        changed = true;
+                    }
+                }
+                return changed ? { ...row, properties: nextProps } : row;
+            }
+
+            let changed = false;
+            const nextRow: Record<string, unknown> = { ...row };
+            for (const field of Utils.ODP_DATE_FIELDS) {
+                if (!(field in nextRow)) {
+                    continue;
+                }
+                const normalized = Utils.normalizeOdpDateValue(nextRow[field]);
+                if (normalized !== nextRow[field]) {
+                    nextRow[field] = normalized;
+                    changed = true;
+                }
+            }
+            return changed ? (nextRow as T) : row;
+        });
+    }
+
     /**
      * Builds properties in a stable export order: fid, scheme_version,
      * date_of_data_collection, then remaining fields in source insertion order,

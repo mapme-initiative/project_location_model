@@ -147,7 +147,7 @@ export default function FileValidator(): React.ReactElement {
 				// Check if the input is a Feature or a FeatureCollection
 				switch (geoJsonData.type) {
 					case "Feature": {
-						const stampedFeature = applyValidationTimestamp([geoJsonData])[0];
+						const stampedFeature = applyValidationTimestamp(Utils.normalizeOdpDates([geoJsonData]))[0];
 						const { items: stripped, removedCount } = Utils.stripExampleRows([stampedFeature]);
 						if (stripped.length === 0) {
 							const wrap = { type: "FeatureCollection", features: [] };
@@ -176,7 +176,7 @@ export default function FileValidator(): React.ReactElement {
 						break;
 					}
 					case "FeatureCollection": {
-						const stampedFeatures = applyValidationTimestamp(geoJsonData.features);
+						const stampedFeatures = applyValidationTimestamp(Utils.normalizeOdpDates(geoJsonData.features));
 						const { items: withoutExamples, removedCount } = Utils.stripExampleRows(stampedFeatures);
 						if (withoutExamples.length === 0) {
 							const wrap = { type: "FeatureCollection", features: [] };
