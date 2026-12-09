@@ -62,6 +62,29 @@ export default class Utils {
         return { items: remaining, removedCount };
     }
 
+    /**
+     * Collect unique project numbers from feature properties for the email button.
+     * `fieldName` comes from app config (`columns.for_email`); empty values are skipped.
+     */
+    static getProjectNumbers(
+        features: Array<{ properties?: Record<string, unknown> | null }>,
+        fieldName: string
+    ): string[] {
+        const numbers = new Set<string>();
+        for (const feature of features) {
+            const value = feature?.properties?.[fieldName];
+            if (value === undefined || value === null) {
+                continue;
+            }
+            const normalized = String(value).trim();
+            if (normalized === '') {
+                continue;
+            }
+            numbers.add(normalized);
+        }
+        return [...numbers];
+    }
+
     private static hasCoordinateValue(value: unknown): boolean {
         return value !== undefined && value !== null && !(typeof value === 'string' && value.trim() === '');
     }

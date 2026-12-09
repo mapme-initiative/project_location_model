@@ -166,6 +166,7 @@ export default function FileValidator(): React.ReactElement {
 							setGeoJsonDataWrap(wrap);
 							setValidationWarnings([...geometryWarnings, ...buildValidationWarnings(wrap, removedCount)]);
 							setIsDataValid(true);
+							setInProNumbers(new Set(Utils.getProjectNumbers([orderedFeature], getAppConfig().columns.for_email)));
 						} else {
 							const formattedErrors = Utils.formatAjvErrorsWithRow(validateProject.errors || [], 1);
 							setValidationResult(formattedErrors.join("\n"));
@@ -193,6 +194,7 @@ export default function FileValidator(): React.ReactElement {
 						if (transformedFeatures.length === withoutExamples.length) {
 							setValidationResult("GeoJSON FeatureCollection data is valid!");
 							setIsDataValid(true)
+							setInProNumbers(new Set(Utils.getProjectNumbers(transformedFeatures, getAppConfig().columns.for_email)));
 						} else {
 							setValidationResult(
 								"Error: Some features in the GeoJSON FeatureCollection failed validation."
@@ -228,7 +230,7 @@ export default function FileValidator(): React.ReactElement {
 		setOpenNoSheetDialog(false)
 		setEnableEMailButton(false)
 		setIsDataValid(false)
-
+		setInProNumbers(null)
 	};
 	async function handleExcelFiles(
 		data: string | ArrayBuffer | null | undefined
@@ -351,14 +353,18 @@ export default function FileValidator(): React.ReactElement {
 			if (allErrors.length == 0) { // Wenn keine Fehler gefunden wurden & alle datenreihen eine inproNumber haben, dann aktiviere den Mail-Button
 				setValidationResult("Excel/CSV data is valid!");
 				console.log("validateParsedData().data:", data)
-				const localInproNumbers = data.map(f=>f.properties[getAppConfig().columns.for_email])
-				console.log("validateParsedData().localInproNumbers:", localInproNumbers)
-				if (localInproNumbers.filter((n: any) => n === undefined && n === null).length > 0) { // this here should never happened, it just represent the worst case of data cause we've finished our validation-process!
+				const emailField = getAppConfig().columns.for_email;
+				const hasMissingProjectNumbers = data.some((f) => {
+					const n = f?.properties?.[emailField];
+					return n === undefined || n === null;
+				});
+				console.log("validateParsedData().localInproNumbers:", Utils.getProjectNumbers(data, emailField))
+				if (hasMissingProjectNumbers) { // this here should never happened, it just represent the worst case of data cause we've finished our validation-process!
 					setValidationResult("Something terrible happend, we've inpro-nos which are null or undefined and they passed our validation. Please check your data again and send this crazy dataset to the it-support (us), please.")
 					return;
 				}
 				setIsDataValid(true)
-				setInProNumbers(new Set(localInproNumbers))
+				setInProNumbers(new Set(Utils.getProjectNumbers(data, emailField)))
 			} else {
 				setValidationResult(allErrors.join("\n"));
 				setIsDataValid(false)
@@ -371,10 +377,10 @@ export default function FileValidator(): React.ReactElement {
 	};
 
 	const downloadProcessed = () => {
-		setEnableEMailButton(true)
 		const ordered = Utils.orderFeatureCollection(geoJsonDataWrap);
 		const blob = new Blob([JSON.stringify(ordered)], { type: 'application/geo+json' });
 		saveAs(blob, buildValidatedGeoJsonFilename(ordered));
+		setEnableEMailButton(!!inProNumbers && inProNumbers.size > 0);
 	};
 	return <div className='file_validator'>
 
