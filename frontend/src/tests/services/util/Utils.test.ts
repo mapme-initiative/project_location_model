@@ -116,6 +116,110 @@ describe("Utils", () => {
     });
 
     // -----------------------------------------------------------------------
+    describe("normalizeOdpDates", () => {
+        it("strips midnight and non-midnight UTC timestamps to YYYY-MM-DD", () => {
+            expect(Utils.normalizeOdpDateValue("2026-12-01T00:00:00.000Z")).toBe("2026-12-01");
+            expect(Utils.normalizeOdpDateValue("2026-12-01T14:35:22.000Z")).toBe("2026-12-01");
+            expect(Utils.normalizeOdpDateValue("2026-12-01T23:59:59Z")).toBe("2026-12-01");
+        });
+        it("strips timestamps with an explicit numeric timezone offset without converting the date", () => {
+            expect(Utils.normalizeOdpDateValue("2026-12-01T14:35:22+01:00")).toBe("2026-12-01");
+            expect(Utils.normalizeOdpDateValue("2026-12-01T23:00:00-05:00")).toBe("2026-12-01");
+        });
+        it("leaves ordinary YYYY-MM-DD values unchanged", () => {
+            expect(Utils.normalizeOdpDateValue("2026-12-01")).toBe("2026-12-01");
+        });
+        it("leaves malformed timestamps and non-strings unchanged", () => {
+            expect(Utils.normalizeOdpDateValue("2026-12-01T25:00:00.000Z")).toBe("2026-12-01T25:00:00.000Z");
+            expect(Utils.normalizeOdpDateValue("2026-12-01T14:35:22")).toBe("2026-12-01T14:35:22");
+            expect(Utils.normalizeOdpDateValue("01.12.2026")).toBe("01.12.2026");
+            expect(Utils.normalizeOdpDateValue(42)).toBe(42);
+            expect(Utils.normalizeOdpDateValue(null)).toBeNull();
+        });
+        it("leaves timestamps with out-of-range timezone offsets unchanged", () => {
+            expect(Utils.normalizeOdpDateValue("2026-12-01T14:35:22+99:99")).toBe("2026-12-01T14:35:22+99:99");
+            expect(Utils.normalizeOdpDateValue("2026-12-01T14:35:22-15:00")).toBe("2026-12-01T14:35:22-15:00");
+        });
+        it("accepts ±14:00 but rejects other minutes at the ±14 boundary", () => {
+            expect(Utils.normalizeOdpDateValue("2026-12-01T14:35:22+14:00")).toBe("2026-12-01");
+            expect(Utils.normalizeOdpDateValue("2026-12-01T14:35:22+14:01")).toBe("2026-12-01T14:35:22+14:01");
+            expect(Utils.normalizeOdpDateValue("2026-12-01T14:35:22-14:30")).toBe("2026-12-01T14:35:22-14:30");
+        });
+        it("normalizes the three PLM date fields on a GeoJSON Feature and leaves other fields alone", () => {
+            const feature = {
+                type: "Feature",
+                properties: {
+                    date_of_data_collection: "2026-12-01T00:00:00.000Z",
+                    activity_start_date: "2026-11-15T14:35:22.000Z",
+                    activity_end_date: "2027-01-31T23:59:59Z",
+                    location_name: "Site A",
+                    donor_project_no: 29937,
+                },
+            };
+            const [normalized] = Utils.normalizeOdpDates([feature]);
+            expect(normalized.properties).toEqual({
+                date_of_data_collection: "2026-12-01",
+                activity_start_date: "2026-11-15",
+                activity_end_date: "2027-01-31",
+                location_name: "Site A",
+                donor_project_no: 29937,
+            });
+            expect(feature.properties.activity_start_date).toBe("2026-11-15T14:35:22.000Z");
+        });
+        it("does not mutate the input when nothing changes", () => {
+            const feature = {
+                type: "Feature",
+                properties: { activity_start_date: "2026-11-15", location_name: "Site A" },
+            };
+            const [normalized] = Utils.normalizeOdpDates([feature]);
+            expect(normalized).toBe(feature);
+        });
+
+        describe("against the real schema", () => {
+            const schemaDir = path.resolve(__dirname, "../../../../../model/schema");
+            const readSchema = (f: string) => JSON.parse(fs.readFileSync(path.join(schemaDir, f), "utf8"));
+            const getValidator = () => {
+                const ajv = new Ajv({ allErrors: true, useDefaults: true });
+                addFormats(ajv);
+                ajv.addSchema(readSchema("project_core_schema_en.json"));
+                ajv.addSchema(readSchema("feature_project_schema.json"));
+                return ajv.getSchema("feature_project_schema");
+            };
+
+            it("revalidates ODP-exported GeoJSON after stripping timestamps", () => {
+                const validate = getValidator();
+                const odpFeature = JSON.parse(
+                    fs.readFileSync(path.join(assetsDir, "odp_timestamps.geojson"), "utf8")
+                );
+                expect(validate(odpFeature)).toBe(false);
+
+                const [normalized] = Utils.normalizeOdpDates([odpFeature]);
+                expect(normalized.properties.date_of_data_collection).toBe("2020-02-01");
+                expect(normalized.properties.activity_start_date).toBe("2019-12-13");
+                expect(normalized.properties.activity_end_date).toBe("2024-12-13");
+                expect(validate(normalized)).toBe(true);
+            });
+
+            it("still rejects an impossible calendar date after stripping the timestamp", () => {
+                const validate = getValidator();
+                const base = JSON.parse(
+                    fs.readFileSync(path.join(assetsDir, "validate_en.json"), "utf8")
+                );
+                const bad = {
+                    ...base,
+                    properties: {
+                        ...base.properties,
+                        activity_start_date: "2026-02-30T00:00:00.000Z",
+                    },
+                };
+                const [normalized] = Utils.normalizeOdpDates([bad]);
+                expect(normalized.properties.activity_start_date).toBe("2026-02-30");
+                expect(validate(normalized)).toBe(false);
+            });
+        });
+    });
+
+    // -----------------------------------------------------------------------
     describe("toGeoFeature", () => {
         it("creates a valid GeoJSON Feature", () => {
             const row = { latitude: "10.5", longitude: "20.3", name: "test" };
@@ -238,6 +342,53 @@ describe("Utils", () => {
         });
         it("getExampleRowsRemovedNote returns note when rows were removed", () => {
             expect(Utils.getExampleRowsRemovedNote(1)).toContain("123456789");
+        });
+    });
+
+    // -----------------------------------------------------------------------
+    describe("getProjectNumbers", () => {
+        const field = "donor_project_no";
+
+        it("collects unique project numbers from Feature properties", () => {
+            const features = [
+                { properties: { donor_project_no: 29937 } },
+                { properties: { donor_project_no: 202612001 } },
+                { properties: { donor_project_no: 29937 } },
+            ];
+            expect(Utils.getProjectNumbers(features, field)).toEqual(["29937", "202612001"]);
+        });
+        it("treats number and string forms of the same value as one number", () => {
+            const features = [
+                { properties: { donor_project_no: 29937 } },
+                { properties: { donor_project_no: "29937" } },
+            ];
+            expect(Utils.getProjectNumbers(features, field)).toEqual(["29937"]);
+        });
+        it("skips missing, null and empty project numbers", () => {
+            const features = [
+                { properties: { donor_project_no: 29937 } },
+                { properties: { donor_project_no: null } },
+                { properties: { donor_project_no: "" } },
+                { properties: {} },
+                { properties: null },
+            ];
+            expect(Utils.getProjectNumbers(features, field)).toEqual(["29937"]);
+        });
+        it("skips whitespace-only project numbers", () => {
+            const features = [
+                { properties: { donor_project_no: 29937 } },
+                { properties: { donor_project_no: "   " } },
+                { properties: { donor_project_no: "\t\n" } },
+            ];
+            expect(Utils.getProjectNumbers(features, field)).toEqual(["29937"]);
+        });
+        it("returns an empty array when no project numbers are available", () => {
+            expect(Utils.getProjectNumbers([{ properties: {} }], field)).toEqual([]);
+            expect(Utils.getProjectNumbers([], field)).toEqual([]);
+        });
+        it("reads the configured field name rather than a hardcoded property", () => {
+            const features = [{ properties: { custom_id: "ABC-1", donor_project_no: 999 } }];
+            expect(Utils.getProjectNumbers(features, "custom_id")).toEqual(["ABC-1"]);
         });
     });
 
